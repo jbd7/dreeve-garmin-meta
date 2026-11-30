@@ -1,0 +1,27 @@
+# [261130][cc] Add under `services:` in the docker-compose.yml of your dreeve folder.
+# Separate service built from this repo: dreeve/connector image updates never touch it.
+    garmin-meta:
+      # Path to your clone of this repo.
+      build: ../dreeve-garmin-meta
+      image: dreeve-garmin-meta:local
+      container_name: dreeve-garmin-meta
+      restart: unless-stopped
+      # [261130][cc] Only the two keys it needs, interpolated from the dreeve .env by compose,
+      # instead of env_file (which would also expose GARMIN_PASSWORD, APP_SECRET, etc.).
+      environment:
+        GARMIN_API_KEY: ${GARMIN_API_KEY:?GARMIN_API_KEY missing in .env}
+        DREEVE_API_KEY: ${DREEVE_API_KEY:?DREEVE_API_KEY missing in .env}
+        # Optional overrides, e.g. META_LOOKBACK_DAYS: "30"
+      volumes:
+        - ./garmin-meta/state:/state
+      networks:
+        - dreeve-network
+      # [261130][cc] Hardening: nothing to write except /state, no capabilities needed.
+      read_only: true
+      cap_drop: [ALL]
+      security_opt: [no-new-privileges:true]
+      pids_limit: 32
+      mem_limit: 64M
+      cpus: '0.2'
+      depends_on:
+        - app

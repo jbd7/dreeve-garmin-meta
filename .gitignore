@@ -1,0 +1,6 @@
+# [261130][cc] Personal research notes and local state stay out of the repo.
+stravasync.md
+state/
+*.tmp
+__pycache__/
+.env*
