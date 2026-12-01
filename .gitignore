@@ -4,3 +4,6 @@ state/
 *.tmp
 __pycache__/
 .env*
+# [261201][cc] Session notes and photo-recovery scripts contain personal paths/names: never commit.
+/2*.md
+photo-recovery/

@@ -4,6 +4,9 @@
       # Path to your clone of this repo.
       build: ../dreeve-garmin-meta
       image: dreeve-garmin-meta:local
+      # [261201][cc] Built locally: without this, `docker compose pull` tries Docker Hub and fails
+      # ("denied"), which aborts a `pull && down && up` upgrade.
+      pull_policy: build
       container_name: dreeve-garmin-meta
       restart: unless-stopped
       # [261130][cc] Only the two keys it needs, interpolated from the dreeve .env by compose,

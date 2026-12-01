@@ -62,6 +62,9 @@ docker compose up -d garmin-meta
 docker logs -f dreeve-garmin-meta
 ```
 
+The service uses `pull_policy: build`, so your usual `docker compose pull && docker compose down && docker compose up -d`
+upgrade keeps working: `pull` skips it and `up` rebuilds it from your clone.
+
 Update: `git -C ../dreeve-garmin-meta pull && docker compose build garmin-meta && docker compose up -d garmin-meta`.
 
 ## Limits
