@@ -33,7 +33,10 @@ def env_bool(name, default):
 
 
 def log(msg):
-    print(f"{dt.datetime.now().isoformat(timespec='seconds')} {msg}", flush=True)
+    # [261202][cc] Local time with its UTC offset (e.g. 2026-12-02T22:01:45+01:00), so log lines
+    # line up with the host and the other containers. The container gets the host's zone through
+    # the read-only /etc/localtime mount in the compose snippet; without it this is UTC (+00:00).
+    print(f"{dt.datetime.now().astimezone().isoformat(timespec='seconds')} {msg}", flush=True)
 
 
 class Config:
@@ -49,6 +52,12 @@ class Config:
         self.sync_description = env_bool("META_SYNC_DESCRIPTION", True)
         self.append_link = env_bool("META_APPEND_LINK", True)
         self.state_file = os.environ.get("META_STATE_FILE", "/state/state.json")
+        # [261202][cc] Optional uptime-monitor heartbeat (e.g. BetterStack/BetterUptime, Healthchecks.io),
+        # pinged after every successful cycle so the monitor tracks "the sync works" rather than
+        # "an activity was imported recently". HTTPS only: the URL contains a secret token.
+        self.heartbeat_url = os.environ.get("META_HEARTBEAT_URL", "").strip().strip("\"'")
+        if self.heartbeat_url and not self.heartbeat_url.startswith("https://"):
+            sys.exit("META_HEARTBEAT_URL must start with https://")
         self.dry_run = env_bool("META_DRY_RUN", False) or "--dry-run" in argv
         self.once = "--once" in argv
         missing = [n for n, v in (("GARMIN_API_KEY", self.garmin_key), ("DREEVE_API_KEY", self.dreeve_key)) if not v]
@@ -179,6 +188,24 @@ def save_state(path, state):
     os.replace(tmp, path)
 
 
+def heartbeat_target(url, ok):
+    """[261202][cc] Success pings the URL itself; failure pings <url>/fail, which BetterStack
+    and Healthchecks.io both treat as an immediate "down" instead of waiting for the period."""
+    return url if ok else url.rstrip("/") + "/fail"
+
+
+def ping_heartbeat(cfg, ok):
+    if not cfg.heartbeat_url or cfg.dry_run:
+        return
+    try:
+        req = urllib.request.Request(heartbeat_target(cfg.heartbeat_url, ok), headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            r.read()
+    except Exception as e:  # a monitor outage must never break the sync itself
+        # Never log the URL: its token lets anyone ping (or fail) the monitor.
+        log(f"heartbeat ping failed: {type(e).__name__}: {getattr(e, 'code', '') or getattr(e, 'reason', '')}")
+
+
 def run_cycle(cfg, garmin, dreeve):
     today = dt.date.today()
     since = today - dt.timedelta(days=cfg.lookback_days)
@@ -242,12 +269,15 @@ def main():
     cfg = Config(sys.argv[1:])
     garmin, dreeve = Garmin(cfg.garmin_key), Dreeve(cfg.dreeve_url, cfg.dreeve_key)
     log(f"start: lookback={cfg.lookback_days}d interval={cfg.interval}s name={cfg.sync_name} "
-        f"description={cfg.sync_description} link={cfg.append_link} dry_run={cfg.dry_run}")
+        f"description={cfg.sync_description} link={cfg.append_link} dry_run={cfg.dry_run} "
+        f"heartbeat={'on' if cfg.heartbeat_url else 'off'}")
     while True:
         try:
             run_cycle(cfg, garmin, dreeve)
+            ping_heartbeat(cfg, True)
         except Exception as e:  # keep the loop alive; errors are visible in `docker logs`
             log(f"cycle failed: {e}")
+            ping_heartbeat(cfg, False)
             if cfg.once:
                 sys.exit(1)
         if cfg.once:

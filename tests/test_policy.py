@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from garmin_meta_sync import decide, wanted_description  # noqa: E402
+from garmin_meta_sync import decide, heartbeat_target, wanted_description  # noqa: E402
 
 
 class Policy(unittest.TestCase):
@@ -35,6 +35,17 @@ class Description(unittest.TestCase):
 
     def test_no_link(self):
         self.assertEqual(wanted_description({"activityId": 1, "description": "x"}, False), "x")
+
+
+class Heartbeat(unittest.TestCase):
+    # [261202][cc] Success pings the URL as is; failure pings <url>/fail.
+    def test_success_url(self):
+        self.assertEqual(heartbeat_target("https://hb.example/api/v1/heartbeat/abc", True),
+                         "https://hb.example/api/v1/heartbeat/abc")
+
+    def test_fail_url(self):
+        self.assertEqual(heartbeat_target("https://hb.example/api/v1/heartbeat/abc/", False),
+                         "https://hb.example/api/v1/heartbeat/abc/fail")
 
 
 if __name__ == "__main__":

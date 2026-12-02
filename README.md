@@ -48,6 +48,27 @@ The snippet passes only the two keys from dreeve's `.env`, not the whole file.
 | `META_SYNC_DESCRIPTION` | `true` | sync the description |
 | `META_APPEND_LINK` | `true` | append `Garmin Connect: https://connect.garmin.com/app/activity/<id>` |
 | `META_DRY_RUN` | `false` | log only, write nothing |
+| `META_HEARTBEAT_URL` | — (off) | uptime-monitor heartbeat URL, `https://` only (see below) |
+
+### Heartbeat (uptime monitoring)
+
+dreeve itself only notifies when an import happens, and in files mode only when at least one
+file was imported. A heartbeat tied to those notifications goes quiet on every rest day. Set
+`META_HEARTBEAT_URL` to a BetterStack (BetterUptime) or Healthchecks.io heartbeat URL instead:
+
+- after every successful cycle the sidecar sends `GET <url>`, which proves that the dreeve API
+  and the Garmin API both answered;
+- after a failed cycle it sends `GET <url>/fail`, so the monitor alerts right away;
+- set the monitor's period to a bit more than `META_INTERVAL` (e.g. 1 h interval → 2 h period);
+- the URL is never logged (its token lets anyone ping the monitor); a failed ping is logged and
+  never stops the sync. Nothing is sent in dry-run mode.
+
+Put it in dreeve's `.env` (`META_HEARTBEAT_URL=https://…`); the snippet passes it through.
+
+### Log times
+
+Log lines use local time with the UTC offset. The snippet mounts the host's `/etc/localtime`
+read-only so that is the host's zone; without that mount the container logs in UTC (`+00:00`).
 
 ## Install
 

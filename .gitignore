@@ -7,3 +7,5 @@ __pycache__/
 # [261201][cc] Session notes and photo-recovery scripts contain personal paths/names: never commit.
 /2*.md
 photo-recovery/
+# [261202][cc] Strava export extracts (personal data).
+/[0-9]*.csv
