@@ -9,18 +9,53 @@
       pull_policy: build
       container_name: dreeve-garmin-meta
       restart: unless-stopped
-      # [261130][cc] Only the two keys it needs, interpolated from the dreeve .env by compose,
-      # instead of env_file (which would also expose GARMIN_PASSWORD, APP_SECRET, etc.).
+      # [261202][cc] Every setting of the sidecar. Uncommented = in use; commented = built-in default,
+      # shown with that default. Change a value, then: docker compose up -d --no-deps garmin-meta
       environment:
+        # --- Required: read from dreeve's .env (only these keys, not the whole file) ---
+        # Garmin Connect Personal API key (GCDC_...). Expires (30/90/180 d or 1 y): the log then says
+        # "Garmin token request failed" and the container turns unhealthy.
         GARMIN_API_KEY: ${GARMIN_API_KEY:?GARMIN_API_KEY missing in .env}
+        # dreeve API key (dreeve admin > Settings > Security).
         DREEVE_API_KEY: ${DREEVE_API_KEY:?DREEVE_API_KEY missing in .env}
-        # [261202][cc] Optional uptime-monitor heartbeat, pinged after each successful cycle
-        # (<url>/fail on a failed one). Empty = off. Set META_HEARTBEAT_URL in .env.
-        META_HEARTBEAT_URL: ${META_HEARTBEAT_URL:-}
-        # [261202][cc] Optional GPS gate (see README): needs the ./watch mount below AND the
-        # connector delivering into ./watch/incoming. Leave "false" if you don't want it.
+
+        # --- Title/description sync (every META_INTERVAL) ---
+        # Seconds between two sync cycles.
+        # META_INTERVAL: "3600"
+        # Days back (by activity start date) that Garmin edits are looked for. An edit in Garmin
+        # Connect to an older activity is never picked up.
+        # META_LOOKBACK_DAYS: "30"
+        # Copy the Garmin Connect title onto the dreeve activity.
+        # META_SYNC_NAME: "true"
+        # Copy the Garmin Connect description onto the dreeve activity.
+        # META_SYNC_DESCRIPTION: "true"
+        # Append "Garmin Connect: https://connect.garmin.com/app/activity/<id>" to the description.
+        # META_APPEND_LINK: "true"
+
+        # --- GPS gate: keep Garmin activities without GPS out of dreeve (see README) ---
+        # Needs the connector to deliver into ./watch/incoming and the ./watch mount below.
+        # true: files with GPS move to watch/ (imported), without GPS to watch/no-gps/ (not imported).
         META_GATE: "false"
-        # Optional overrides, e.g. META_LOOKBACK_DAYS: "30"
+        # Seconds between two looks at watch/incoming (dreeve itself imports watch/ every 5 min).
+        # META_GATE_INTERVAL: "60"
+        # Rename gated files to garmin_YYMMDD_<original name> (activity's local start date).
+        # META_GATE_RENAME: "true"
+        # dreeve's watch folder as mounted in this container.
+        # META_WATCH_DIR: "/watch"
+
+        # --- Monitoring ---
+        # Uptime-monitor heartbeat (BetterStack/BetterUptime, Healthchecks.io), https only, set in .env.
+        # GET <url> after each successful sync cycle, <url>/fail after a failed cycle or gate error.
+        # Empty = off. Never logged.
+        META_HEARTBEAT_URL: ${META_HEARTBEAT_URL:-}
+
+        # --- Advanced ---
+        # dreeve base URL as seen from this container (service name on the compose network).
+        # META_DREEVE_URL: "http://app:8080"
+        # Where the sync state (what was last written per activity) is kept.
+        # META_STATE_FILE: "/state/state.json"
+        # Log what would change, write/move nothing.
+        # META_DRY_RUN: "false"
       volumes:
         - ./garmin-meta/state:/state
         # [261202][cc] Host time zone, so the log shows the host's local time.
