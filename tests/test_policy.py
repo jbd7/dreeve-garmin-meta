@@ -4,7 +4,10 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from garmin_meta_sync import decide, heartbeat_target, wanted_description  # noqa: E402
+import tempfile  # noqa: E402
+import types  # noqa: E402
+
+from garmin_meta_sync import decide, gate_decision, heartbeat_target, run_gate, wanted_description  # noqa: E402
 
 
 class Policy(unittest.TestCase):
@@ -46,6 +49,89 @@ class Heartbeat(unittest.TestCase):
     def test_fail_url(self):
         self.assertEqual(heartbeat_target("https://hb.example/api/v1/heartbeat/abc/", False),
                          "https://hb.example/api/v1/heartbeat/abc/fail")
+
+
+def detail(lat, start="2026-12-02T19:16:45.0"):
+    return {"summaryDTO": {"startLatitude": lat, "startLongitude": None if lat is None else 2.0, "startTimeLocal": start}}
+
+
+class GateDecision(unittest.TestCase):
+    # [261202][cc] GPS = start position present; rename = garmin_YYMMDD_<original>.
+    def test_gps_and_rename(self):
+        self.assertEqual(gate_decision("123.fit", detail(48.1), True), (True, "garmin_261202_123.fit"))
+
+    def test_no_gps(self):
+        self.assertEqual(gate_decision("123.fit", detail(None), True), (False, "garmin_261202_123.fit"))
+
+    def test_no_rename(self):
+        self.assertEqual(gate_decision("123.fit", detail(48.1), False), (True, "123.fit"))
+
+    def test_already_prefixed_kept(self):
+        self.assertEqual(gate_decision("garmin_261202_123.fit", detail(1.0), True)[1], "garmin_261202_123.fit")
+
+    def test_missing_date_raises(self):
+        with self.assertRaises(ValueError):
+            gate_decision("123.fit", {"summaryDTO": {"startLatitude": 1.0, "startLongitude": 1.0}}, True)
+
+
+class FakeGarmin:
+    def __init__(self, details):
+        self.details = details
+
+    def get_activity(self, activity_id):
+        d = self.details[activity_id]
+        if isinstance(d, Exception):
+            raise d
+        return d
+
+
+class Gate(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        w = self.tmp.name
+        self.cfg = types.SimpleNamespace(watch_dir=w, incoming_dir=os.path.join(w, "incoming"),
+                                         no_gps_dir=os.path.join(w, "no-gps"), gate_rename=True,
+                                         dry_run=False, warned=set())
+        os.makedirs(self.cfg.incoming_dir)
+        os.makedirs(self.cfg.no_gps_dir)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def put(self, name, data=b"x"):
+        with open(os.path.join(self.cfg.incoming_dir, name), "wb") as f:
+            f.write(data)
+
+    def ls(self, sub=""):
+        return sorted(n for n in os.listdir(os.path.join(self.tmp.name, sub)) if not os.path.isdir(os.path.join(self.tmp.name, sub, n)))
+
+    def test_routes_and_renames(self):
+        self.put("1.fit"); self.put("2_1.fit"); self.put(".3.fit.part"); self.put("notes.txt")
+        ok = run_gate(self.cfg, FakeGarmin({"1": detail(48.0), "2": detail(None)}))
+        self.assertTrue(ok)
+        self.assertEqual(self.ls(), ["garmin_261202_1.fit"])
+        self.assertEqual(self.ls("no-gps"), ["garmin_261202_2_1.fit"])
+        self.assertEqual(self.ls("incoming"), [".3.fit.part", "notes.txt"])
+
+    def test_never_overwrites(self):
+        with open(os.path.join(self.tmp.name, "garmin_261202_1.fit"), "wb") as f:
+            f.write(b"old")
+        self.put("1.fit", b"new")
+        self.assertFalse(run_gate(self.cfg, FakeGarmin({"1": detail(48.0)})))
+        with open(os.path.join(self.tmp.name, "garmin_261202_1.fit"), "rb") as f:
+            self.assertEqual(f.read(), b"old")
+        self.assertEqual(self.ls("incoming"), ["1.fit"])
+
+    def test_garmin_error_and_unknown_stay(self):
+        self.put("1.fit"); self.put("2.fit")
+        self.assertFalse(run_gate(self.cfg, FakeGarmin({"1": RuntimeError("down"), "2": None})))
+        self.assertEqual(self.ls("incoming"), ["1.fit", "2.fit"])
+
+    def test_dry_run_moves_nothing(self):
+        self.cfg.dry_run = True
+        self.put("1.fit")
+        run_gate(self.cfg, FakeGarmin({"1": detail(48.0)}))
+        self.assertEqual(self.ls("incoming"), ["1.fit"])
 
 
 if __name__ == "__main__":

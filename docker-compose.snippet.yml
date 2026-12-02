@@ -17,11 +17,16 @@
         # [261202][cc] Optional uptime-monitor heartbeat, pinged after each successful cycle
         # (<url>/fail on a failed one). Empty = off. Set META_HEARTBEAT_URL in .env.
         META_HEARTBEAT_URL: ${META_HEARTBEAT_URL:-}
+        # [261202][cc] Optional GPS gate (see README): needs the ./watch mount below AND the
+        # connector delivering into ./watch/incoming. Leave "false" if you don't want it.
+        META_GATE: "false"
         # Optional overrides, e.g. META_LOOKBACK_DAYS: "30"
       volumes:
         - ./garmin-meta/state:/state
         # [261202][cc] Host time zone, so the log shows the host's local time.
         - /etc/localtime:/etc/localtime:ro
+        # [261202][cc] Only needed with META_GATE=true: dreeve's watch folder (read-write).
+        # - ./watch:/watch
       networks:
         - dreeve-network
       # [261130][cc] Hardening: nothing to write except /state, no capabilities needed.

@@ -13,6 +13,7 @@ Usage:
 import datetime as dt
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -23,6 +24,10 @@ GARMIN_BASE = "https://personal.connectapi.garmin.com"
 GARMIN_TOKEN_PATH = "/personalapitoken-service/personal-api/personal-api-key/token"
 GARMIN_LIST_PATH = "/activitylist-service/activities/search/activities"
 GARMIN_ACTIVITY_URL = "https://connect.garmin.com/app/activity/{id}"
+GARMIN_DETAIL_PATH = "/activity-service/activity/{id}"
+# [261202][cc] Names the connector gives its files: <id>.fit, <id>_<n>.fit (archive with several
+# FIT files), or <id>.tcx/.gpx (fallback formats). Anything else is left alone.
+CONNECTOR_FILE_RE = re.compile(r"^(\d+)(?:_\d+)?\.(fit|tcx|gpx)$", re.IGNORECASE)
 # [261130][cc] Only file imports are touched; Strava-imported activities keep Strava's data.
 FILE_SOURCES = {"fitFile", "tcxFile", "gpxFile"}
 USER_AGENT = "dreeve-garmin-meta/1.0"
@@ -58,6 +63,17 @@ class Config:
         self.heartbeat_url = os.environ.get("META_HEARTBEAT_URL", "").strip().strip("\"'")
         if self.heartbeat_url and not self.heartbeat_url.startswith("https://"):
             sys.exit("META_HEARTBEAT_URL must start with https://")
+        # [261202][cc] GPS gate (off by default): the connector delivers into <watch>/incoming,
+        # which dreeve doesn't scan (its watch listing isn't recursive). Files whose Garmin
+        # activity has GPS move up to <watch> and get imported; the others are parked in
+        # <watch>/no-gps. Moving a parked file up to <watch> imports it after all.
+        self.gate = env_bool("META_GATE", False)
+        self.gate_interval = int(os.environ.get("META_GATE_INTERVAL", "60"))
+        self.watch_dir = os.environ.get("META_WATCH_DIR", "/watch").rstrip("/")
+        self.incoming_dir = os.path.join(self.watch_dir, "incoming")
+        self.no_gps_dir = os.path.join(self.watch_dir, "no-gps")
+        # Rename to garmin_YYMMDD_<original name> (activity's local start date) when moving.
+        self.gate_rename = env_bool("META_GATE_RENAME", True)
         self.dry_run = env_bool("META_DRY_RUN", False) or "--dry-run" in argv
         self.once = "--once" in argv
         missing = [n for n, v in (("GARMIN_API_KEY", self.garmin_key), ("DREEVE_API_KEY", self.dreeve_key)) if not v]
@@ -121,6 +137,19 @@ class Garmin:
             if len(body) < limit:
                 return out
             start += limit
+
+    def get_activity(self, activity_id):
+        """One activity's details, or None if Garmin doesn't know it (deleted)."""
+        url = GARMIN_BASE + GARMIN_DETAIL_PATH.format(id=urllib.parse.quote(str(activity_id), safe=""))
+        status, body = http("GET", url, {"Authorization": f"Bearer {self._token()}"})
+        if status == 401:
+            self.jwt = None
+            status, body = http("GET", url, {"Authorization": f"Bearer {self._token()}"})
+        if status == 404:
+            return None
+        if status != 200 or not isinstance(body, dict):
+            raise RuntimeError(f"Garmin activity {activity_id} failed (HTTP {status})")
+        return body
 
 
 class Dreeve:
@@ -206,6 +235,73 @@ def ping_heartbeat(cfg, ok):
         log(f"heartbeat ping failed: {type(e).__name__}: {getattr(e, 'code', '') or getattr(e, 'reason', '')}")
 
 
+def gate_decision(name, detail, rename):
+    """[261202][cc] Pure part of the gate: returns (has_gps, new_name) for a Garmin activity detail.
+
+    Has GPS = Garmin recorded a start position. Checked on 593 activities (2024-2026): every
+    indoor type (indoor_cycling, indoor_cardio, strength_training, ...) has none, every outdoor
+    type has one.
+    """
+    summary = detail.get("summaryDTO") or {}
+    has_gps = summary.get("startLatitude") is not None and summary.get("startLongitude") is not None
+    new_name = name
+    if rename and not name.lower().startswith("garmin_"):
+        day = (summary.get("startTimeLocal") or "")[:10]  # 2026-12-02T19:16:45.0
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+            raise ValueError(f"no usable start date for {name}")
+        new_name = f"garmin_{day[2:4]}{day[5:7]}{day[8:10]}_{name}"
+    return has_gps, new_name
+
+
+def run_gate(cfg, garmin):
+    """Move every finished connector file out of incoming/: to the watch folder (GPS) or no-gps/.
+
+    Never overwrites, never deletes: on a name clash, an unknown name or a Garmin error the file
+    stays in incoming/ and is retried next time. Returns False if anything went wrong.
+    """
+    if not os.path.isdir(cfg.incoming_dir):
+        raise RuntimeError(f"{cfg.incoming_dir} does not exist (see README, GPS gate)")
+    ok = True
+    for name in sorted(os.listdir(cfg.incoming_dir)):
+        src = os.path.join(cfg.incoming_dir, name)
+        # Dotfiles are the connector's in-progress ".<name>.part" downloads.
+        if name.startswith(".") or not os.path.isfile(src):
+            continue
+        m = CONNECTOR_FILE_RE.match(name)
+        if not m:
+            if name not in cfg.warned:
+                log(f"gate: leaving {name} in incoming/ (not a connector file name)")
+                cfg.warned.add(name)
+            continue
+        try:
+            detail = garmin.get_activity(m.group(1))
+            if detail is None:
+                if name not in cfg.warned:
+                    log(f"gate: Garmin doesn't know activity {m.group(1)}; leaving {name} in incoming/")
+                    cfg.warned.add(name)
+                continue
+            has_gps, new_name = gate_decision(name, detail, cfg.gate_rename)
+        except Exception as e:
+            log(f"gate: {name}: {e}; will retry")
+            ok = False
+            continue
+        dest_dir = cfg.watch_dir if has_gps else cfg.no_gps_dir
+        dest = os.path.join(dest_dir, new_name)
+        where = "watch/" if has_gps else "watch/no-gps/"
+        if os.path.lexists(dest):
+            log(f"gate: {where}{new_name} already exists; leaving {name} in incoming/")
+            ok = False
+            continue
+        if cfg.dry_run:
+            log(f"gate: [dry-run] would move {name} -> {where}{new_name}")
+            continue
+        # Same filesystem (all under the watch mount), so rename is atomic: dreeve never
+        # sees a half-written file.
+        os.rename(src, dest)
+        log(f"gate: {name} -> {where}{new_name} ({'GPS' if has_gps else 'no GPS'})")
+    return ok
+
+
 def run_cycle(cfg, garmin, dreeve):
     today = dt.date.today()
     since = today - dt.timedelta(days=cfg.lookback_days)
@@ -268,21 +364,38 @@ def run_cycle(cfg, garmin, dreeve):
 def main():
     cfg = Config(sys.argv[1:])
     garmin, dreeve = Garmin(cfg.garmin_key), Dreeve(cfg.dreeve_url, cfg.dreeve_key)
+    cfg.warned = set()  # gate: names already logged as "left in incoming/", to avoid log spam
     log(f"start: lookback={cfg.lookback_days}d interval={cfg.interval}s name={cfg.sync_name} "
         f"description={cfg.sync_description} link={cfg.append_link} dry_run={cfg.dry_run} "
-        f"heartbeat={'on' if cfg.heartbeat_url else 'off'}")
+        f"heartbeat={'on' if cfg.heartbeat_url else 'off'} "
+        f"gate={'on, every %ss, rename=%s' % (cfg.gate_interval, cfg.gate_rename) if cfg.gate else 'off'}")
+    if cfg.gate and not cfg.dry_run:
+        os.makedirs(cfg.no_gps_dir, exist_ok=True)
+    # [261202][cc] One loop, two cadences: the gate runs every META_GATE_INTERVAL (a new file must
+    # reach the watch folder quickly), the metadata sync every META_INTERVAL. A gate failure since
+    # the last metadata cycle turns that cycle's heartbeat into a /fail ping.
+    next_sync, gate_ok = 0.0, True
     while True:
-        try:
-            run_cycle(cfg, garmin, dreeve)
-            ping_heartbeat(cfg, True)
-        except Exception as e:  # keep the loop alive; errors are visible in `docker logs`
-            log(f"cycle failed: {e}")
-            ping_heartbeat(cfg, False)
+        if cfg.gate:
+            try:
+                gate_ok = run_gate(cfg, garmin) and gate_ok
+            except Exception as e:
+                log(f"gate failed: {e}")
+                gate_ok = False
+        if time.time() >= next_sync or cfg.once:
+            try:
+                run_cycle(cfg, garmin, dreeve)
+                ping_heartbeat(cfg, gate_ok)
+                failed = not gate_ok
+            except Exception as e:  # keep the loop alive; errors are visible in `docker logs`
+                log(f"cycle failed: {e}")
+                ping_heartbeat(cfg, False)
+                failed = True
+            gate_ok = True
+            next_sync = time.time() + cfg.interval
             if cfg.once:
-                sys.exit(1)
-        if cfg.once:
-            return
-        time.sleep(cfg.interval)
+                sys.exit(1 if failed else 0)
+        time.sleep(cfg.gate_interval if cfg.gate else max(1.0, next_sync - time.time()))
 
 
 if __name__ == "__main__":

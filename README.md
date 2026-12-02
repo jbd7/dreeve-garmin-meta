@@ -49,6 +49,10 @@ The snippet passes only the two keys from dreeve's `.env`, not the whole file.
 | `META_APPEND_LINK` | `true` | append `Garmin Connect: https://connect.garmin.com/app/activity/<id>` |
 | `META_DRY_RUN` | `false` | log only, write nothing |
 | `META_HEARTBEAT_URL` | — (off) | uptime-monitor heartbeat URL, `https://` only (see below) |
+| `META_GATE` | `false` | GPS gate: only activities with GPS reach dreeve (see below) |
+| `META_GATE_INTERVAL` | `60` | seconds between two looks at `watch/incoming` |
+| `META_GATE_RENAME` | `true` | rename gated files to `garmin_YYMMDD_<original name>` |
+| `META_WATCH_DIR` | `/watch` | dreeve's watch folder as seen from the container |
 
 ### Heartbeat (uptime monitoring)
 
@@ -64,6 +68,36 @@ file was imported. A heartbeat tied to those notifications goes quiet on every r
   never stops the sync. Nothing is sent in dry-run mode.
 
 Put it in dreeve's `.env` (`META_HEARTBEAT_URL=https://…`); the snippet passes it through.
+
+### GPS gate (optional)
+
+Keeps Garmin activities without GPS (strength, indoor cycling, indoor cardio, ...) out of dreeve,
+without deleting anything:
+
+```
+watch/
+├── incoming/   <- the connector delivers here; dreeve ignores subfolders
+├── no-gps/     <- the sidecar parks activities without GPS here; dreeve ignores it too
+└── *.fit       <- the sidecar moves activities with GPS here; dreeve imports them (every 5 min)
+```
+
+Every `META_GATE_INTERVAL` seconds the sidecar looks at `incoming/`. For each connector file
+(`<id>.fit`, `<id>_<n>.fit`, `<id>.tcx`, `<id>.gpx`) it asks Garmin about activity `<id>`:
+with a start position → moved to `watch/`, without → moved to `watch/no-gps/`. With
+`META_GATE_RENAME=true` it is renamed `garmin_YYMMDD_<original name>` on the way (local start date).
+It never overwrites or deletes: on a name clash, an unknown file name or a Garmin error the file
+stays in `incoming/` and is retried. To import a parked activity anyway, move it from
+`no-gps/` to `watch/`.
+
+This relies on dreeve listing only the top level of its watch folder (true in files mode today).
+Setup, in your dreeve folder:
+
+```sh
+mkdir -p watch/incoming watch/no-gps && chown 65534:65534 watch watch/incoming watch/no-gps
+```
+
+then in `docker-compose.yml`: connector volume `./watch/incoming:/watch` (instead of `./watch:/watch`),
+garmin-meta volume `./watch:/watch` and `META_GATE: "true"`, and `docker compose up -d`.
 
 ### Log times
 
