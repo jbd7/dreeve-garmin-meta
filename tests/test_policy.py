@@ -6,7 +6,9 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import tempfile  # noqa: E402
 import types  # noqa: E402
+from unittest import mock  # noqa: E402
 
+import garmin_meta_sync  # noqa: E402
 from garmin_meta_sync import decide, gate_decision, heartbeat_target, run_gate, wanted_description  # noqa: E402
 
 
@@ -49,6 +51,41 @@ class Heartbeat(unittest.TestCase):
     def test_fail_url(self):
         self.assertEqual(heartbeat_target("https://hb.example/api/v1/heartbeat/abc/", False),
                          "https://hb.example/api/v1/heartbeat/abc/fail")
+
+    # [261216][cc] Pings sent for a series of cycle results (True = success ping, False = /fail).
+    def pings(self, results, once=False):
+        cfg = types.SimpleNamespace(failures=0, once=once)
+        with mock.patch.object(garmin_meta_sync, "ping_heartbeat") as ping:
+            for ok in results:
+                garmin_meta_sync.report_health(cfg, ok)
+        return [c.args[1] for c in ping.call_args_list]
+
+    def test_short_outage_is_silent(self):
+        self.assertEqual(self.pings([True, False, False, True]), [True, True])
+
+    def test_third_failure_in_a_row_alerts(self):
+        self.assertEqual(self.pings([False, False, False, False, True]), [False, False, True])
+
+    def test_success_resets_the_count(self):
+        self.assertEqual(self.pings([False, False, True, False, False]), [True])
+
+    def test_once_alerts_immediately(self):
+        self.assertEqual(self.pings([False], once=True), [False])
+
+
+class TokenError(unittest.TestCase):
+    # [261216][cc] The key hint appears only when Garmin rejects the key.
+    def message(self, status):
+        with mock.patch.object(garmin_meta_sync, "http", return_value=(status, "")):
+            with self.assertRaises(RuntimeError) as ctx:
+                garmin_meta_sync.Garmin("k")._token()
+        return str(ctx.exception)
+
+    def test_hint_only_on_rejected_key(self):
+        for status in (401, 403):
+            self.assertIn("expired or revoked", self.message(status))
+        for status in (429, 500, 504):
+            self.assertEqual(self.message(status), f"Garmin token request failed (HTTP {status})")
 
 
 def detail(lat, start="2026-12-02T19:16:45.0"):

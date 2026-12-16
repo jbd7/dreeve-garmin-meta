@@ -62,8 +62,11 @@ file was imported. A heartbeat tied to those notifications goes quiet on every r
 
 - after every successful cycle the sidecar sends `GET <url>`, which proves that the dreeve API
   and the Garmin API both answered;
-- after a failed cycle it sends `GET <url>/fail`, so the monitor alerts right away;
-- set the monitor's period to a bit more than `META_INTERVAL` (e.g. 1 h interval → 2 h period);
+- after 3 failed cycles in a row it sends `GET <url>/fail`, so the monitor alerts right away; the
+  first two send nothing, because short Garmin outages clear by themselves (`--once` reports a
+  failure immediately);
+- set the monitor's period plus grace to more than 3 × `META_INTERVAL` (e.g. 1 h interval → 4 h),
+  otherwise the missing pings trigger the alert first;
 - the URL is never logged (its token lets anyone ping the monitor); a failed ping is logged and
   never stops the sync. Nothing is sent in dry-run mode.
 

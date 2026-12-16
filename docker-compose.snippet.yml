@@ -45,7 +45,7 @@
 
         # --- Monitoring ---
         # Uptime-monitor heartbeat (BetterStack/BetterUptime, Healthchecks.io), https only, set in .env.
-        # GET <url> after each successful sync cycle, <url>/fail after a failed cycle or gate error.
+        # GET <url> after each successful sync cycle, <url>/fail after 3 failed cycles (or gate errors) in a row.
         # Empty = off. Never logged.
         META_HEARTBEAT_URL: ${META_HEARTBEAT_URL:-}
 

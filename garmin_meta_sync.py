@@ -31,6 +31,9 @@ CONNECTOR_FILE_RE = re.compile(r"^(\d+)(?:_\d+)?\.(fit|tcx|gpx)$", re.IGNORECASE
 # [261130][cc] Only file imports are touched; Strava-imported activities keep Strava's data.
 FILE_SOURCES = {"fitFile", "tcxFile", "gpxFile"}
 USER_AGENT = "dreeve-garmin-meta/1.0"
+# [261216][cc] Failed cycles in a row before /fail is pinged. Garmin's API has short outages
+# (HTTP 504) that clear by themselves, and /fail makes the monitor alert at once.
+HEARTBEAT_FAIL_AFTER = 3
 
 
 def env_bool(name, default):
@@ -118,7 +121,9 @@ class Garmin:
         status, body = http("POST", GARMIN_BASE + GARMIN_TOKEN_PATH, {"Authorization": f"ApiKey {self.api_key}"})
         if status != 200 or not isinstance(body, str) or not body.strip():
             # The key itself expires (30/90/180 d or 1 y): this is the error you'll see then.
-            raise RuntimeError(f"Garmin token request failed (HTTP {status}); is GARMIN_API_KEY expired or revoked?")
+            # [261216][cc] Hint only when Garmin rejects the key; on a 5xx it sent us after the wrong cause.
+            hint = "; is GARMIN_API_KEY expired or revoked?" if status in (401, 403) else ""
+            raise RuntimeError(f"Garmin token request failed (HTTP {status}){hint}")
         self.jwt, self.jwt_at = body.strip().strip('"'), time.time()
         return self.jwt
 
@@ -233,6 +238,17 @@ def ping_heartbeat(cfg, ok):
     except Exception as e:  # a monitor outage must never break the sync itself
         # Never log the URL: its token lets anyone ping (or fail) the monitor.
         log(f"heartbeat ping failed: {type(e).__name__}: {getattr(e, 'code', '') or getattr(e, 'reason', '')}")
+
+
+def report_health(cfg, ok):
+    """[261216][cc] Ping success at once, /fail only from the HEARTBEAT_FAIL_AFTER-th failure in a row.
+
+    Earlier failures send nothing, so the monitor's own grace period covers them. With --once
+    there is no later cycle to count, so a failure is reported immediately.
+    """
+    cfg.failures = 0 if ok else cfg.failures + 1
+    if ok or cfg.once or cfg.failures >= HEARTBEAT_FAIL_AFTER:
+        ping_heartbeat(cfg, ok)
 
 
 def gate_decision(name, detail, rename):
@@ -365,6 +381,7 @@ def main():
     cfg = Config(sys.argv[1:])
     garmin, dreeve = Garmin(cfg.garmin_key), Dreeve(cfg.dreeve_url, cfg.dreeve_key)
     cfg.warned = set()  # gate: names already logged as "left in incoming/", to avoid log spam
+    cfg.failures = 0  # failed cycles in a row, see report_health
     log(f"start: lookback={cfg.lookback_days}d interval={cfg.interval}s name={cfg.sync_name} "
         f"description={cfg.sync_description} link={cfg.append_link} dry_run={cfg.dry_run} "
         f"heartbeat={'on' if cfg.heartbeat_url else 'off'} "
@@ -373,7 +390,7 @@ def main():
         os.makedirs(cfg.no_gps_dir, exist_ok=True)
     # [261202][cc] One loop, two cadences: the gate runs every META_GATE_INTERVAL (a new file must
     # reach the watch folder quickly), the metadata sync every META_INTERVAL. A gate failure since
-    # the last metadata cycle turns that cycle's heartbeat into a /fail ping.
+    # the last metadata cycle makes that cycle count as failed for the heartbeat.
     next_sync, gate_ok = 0.0, True
     while True:
         if cfg.gate:
@@ -385,11 +402,11 @@ def main():
         if time.time() >= next_sync or cfg.once:
             try:
                 run_cycle(cfg, garmin, dreeve)
-                ping_heartbeat(cfg, gate_ok)
+                report_health(cfg, gate_ok)
                 failed = not gate_ok
             except Exception as e:  # keep the loop alive; errors are visible in `docker logs`
                 log(f"cycle failed: {e}")
-                ping_heartbeat(cfg, False)
+                report_health(cfg, False)
                 failed = True
             gate_ok = True
             next_sync = time.time() + cfg.interval
