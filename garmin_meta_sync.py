@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# [261130][cc] dreeve-garmin-meta: copies Garmin Connect titles/descriptions onto
+# dreeve-garmin-meta: copies Garmin Connect titles/descriptions onto
 # file-imported dreeve activities, using only the two public APIs (Garmin Personal
 # API, read-only; dreeve /api/v1). It never touches dreeve's or the connector's code,
 # DB or files, so it survives image updates of both.
@@ -25,13 +25,13 @@ GARMIN_TOKEN_PATH = "/personalapitoken-service/personal-api/personal-api-key/tok
 GARMIN_LIST_PATH = "/activitylist-service/activities/search/activities"
 GARMIN_ACTIVITY_URL = "https://connect.garmin.com/app/activity/{id}"
 GARMIN_DETAIL_PATH = "/activity-service/activity/{id}"
-# [261202][cc] Names the connector gives its files: <id>.fit, <id>_<n>.fit (archive with several
+# Names the connector gives its files: <id>.fit, <id>_<n>.fit (archive with several
 # FIT files), or <id>.tcx/.gpx (fallback formats). Anything else is left alone.
 CONNECTOR_FILE_RE = re.compile(r"^(\d+)(?:_\d+)?\.(fit|tcx|gpx)$", re.IGNORECASE)
-# [261130][cc] Only file imports are touched; Strava-imported activities keep Strava's data.
+# Only file imports are touched; Strava-imported activities keep Strava's data.
 FILE_SOURCES = {"fitFile", "tcxFile", "gpxFile"}
 USER_AGENT = "dreeve-garmin-meta/1.0"
-# [261216][cc] Failed cycles in a row before /fail is pinged. Garmin's API has short outages
+# Failed cycles in a row before /fail is pinged. Garmin's API has short outages
 # (HTTP 504) that clear by themselves, and /fail makes the monitor alert at once.
 HEARTBEAT_FAIL_AFTER = 3
 
@@ -41,7 +41,7 @@ def env_bool(name, default):
 
 
 def log(msg):
-    # [261202][cc] Local time with its UTC offset (e.g. 2026-12-02T22:01:45+01:00), so log lines
+    # Local time with its UTC offset (e.g. 2026-01-02T10:00:00+01:00), so log lines
     # line up with the host and the other containers. The container gets the host's zone through
     # the read-only /etc/localtime mount in the compose snippet; without it this is UTC (+00:00).
     print(f"{dt.datetime.now().astimezone().isoformat(timespec='seconds')} {msg}", flush=True)
@@ -49,7 +49,7 @@ def log(msg):
 
 class Config:
     def __init__(self, argv):
-        # [261130][cc] META_ prefix so nothing collides with the connector's LOOKBACK_DAYS /
+        # META_ prefix so nothing collides with the connector's LOOKBACK_DAYS /
         # POLL_INTERVAL when both read the same .env file.
         self.garmin_key = os.environ.get("GARMIN_API_KEY", "").strip().strip("\"'")
         self.dreeve_key = os.environ.get("DREEVE_API_KEY", "").strip().strip("\"'")
@@ -60,13 +60,13 @@ class Config:
         self.sync_description = env_bool("META_SYNC_DESCRIPTION", True)
         self.append_link = env_bool("META_APPEND_LINK", True)
         self.state_file = os.environ.get("META_STATE_FILE", "/state/state.json")
-        # [261202][cc] Optional uptime-monitor heartbeat (e.g. BetterStack/BetterUptime, Healthchecks.io),
+        # Optional uptime-monitor heartbeat (e.g. BetterStack/BetterUptime, Healthchecks.io),
         # pinged after every successful cycle so the monitor tracks "the sync works" rather than
         # "an activity was imported recently". HTTPS only: the URL contains a secret token.
         self.heartbeat_url = os.environ.get("META_HEARTBEAT_URL", "").strip().strip("\"'")
         if self.heartbeat_url and not self.heartbeat_url.startswith("https://"):
             sys.exit("META_HEARTBEAT_URL must start with https://")
-        # [261202][cc] GPS gate (off by default): the connector delivers into <watch>/incoming,
+        # GPS gate (off by default): the connector delivers into <watch>/incoming,
         # which dreeve doesn't scan (its watch listing isn't recursive). Files whose Garmin
         # activity has GPS move up to <watch> and get imported; the others are parked in
         # <watch>/no-gps. Moving a parked file up to <watch> imports it after all.
@@ -89,11 +89,11 @@ def http(method, url, headers=None, body=None, timeout=30):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method)
     req.add_header("User-Agent", USER_AGENT)
-    # [261130][cc] Garmin's token endpoint answers text/plain and returns 406 to "Accept: application/json".
+    # Garmin's token endpoint answers text/plain and returns 406 to "Accept: application/json".
     req.add_header("Accept", "application/json, text/plain, */*")
     if data is not None:
         req.add_header("Content-Type", "application/json")
-    # [261130][cc] Unredirected: urllib would otherwise copy the ApiKey/Bearer header to a
+    # Unredirected: urllib would otherwise copy the ApiKey/Bearer header to a
     # redirect target, possibly another host or plain http.
     for k, v in (headers or {}).items():
         req.add_unredirected_header(k, v)
@@ -115,13 +115,13 @@ class Garmin:
         self.jwt_at = 0.0
 
     def _token(self):
-        # [261130][cc] Personal API JWTs live 24 h; renew after 23 h or on a 401.
+        # Personal API JWTs live 24 h; renew after 23 h or on a 401.
         if self.jwt and time.time() - self.jwt_at < 23 * 3600:
             return self.jwt
         status, body = http("POST", GARMIN_BASE + GARMIN_TOKEN_PATH, {"Authorization": f"ApiKey {self.api_key}"})
         if status != 200 or not isinstance(body, str) or not body.strip():
             # The key itself expires (30/90/180 d or 1 y): this is the error you'll see then.
-            # [261216][cc] Hint only when Garmin rejects the key; on a 5xx it sent us after the wrong cause.
+            # Hint only when Garmin rejects the key; a 5xx is an outage on Garmin's side.
             hint = "; is GARMIN_API_KEY expired or revoked?" if status in (401, 403) else ""
             raise RuntimeError(f"Garmin token request failed (HTTP {status}){hint}")
         self.jwt, self.jwt_at = body.strip().strip('"'), time.time()
@@ -193,7 +193,7 @@ def wanted_description(garmin_activity, append_link):
 def decide(field, want, current, synced_before, last_pushed):
     """Return True if `field` should be written to dreeve.
 
-    [261130][cc] Policy: Garmin changes win, dreeve edits are kept.
+    Policy: Garmin changes win, dreeve edits are kept.
       - already equal              -> nothing to do
       - never synced this activity -> write (first sync)
       - Garmin value changed since our last write -> write (edit made in Garmin)
@@ -223,7 +223,7 @@ def save_state(path, state):
 
 
 def heartbeat_target(url, ok):
-    """[261202][cc] Success pings the URL itself; failure pings <url>/fail, which BetterStack
+    """Success pings the URL itself; failure pings <url>/fail, which BetterStack
     and Healthchecks.io both treat as an immediate "down" instead of waiting for the period."""
     return url if ok else url.rstrip("/") + "/fail"
 
@@ -241,7 +241,7 @@ def ping_heartbeat(cfg, ok):
 
 
 def report_health(cfg, ok):
-    """[261216][cc] Ping success at once, /fail only from the HEARTBEAT_FAIL_AFTER-th failure in a row.
+    """Ping success at once, /fail only from the HEARTBEAT_FAIL_AFTER-th failure in a row.
 
     Earlier failures send nothing, so the monitor's own grace period covers them. With --once
     there is no later cycle to count, so a failure is reported immediately.
@@ -252,17 +252,16 @@ def report_health(cfg, ok):
 
 
 def gate_decision(name, detail, rename):
-    """[261202][cc] Pure part of the gate: returns (has_gps, new_name) for a Garmin activity detail.
+    """Pure part of the gate: returns (has_gps, new_name) for a Garmin activity detail.
 
-    Has GPS = Garmin recorded a start position. Checked on 593 activities (2024-2026): every
-    indoor type (indoor_cycling, indoor_cardio, strength_training, ...) has none, every outdoor
-    type has one.
+    Has GPS = Garmin recorded a start position. Indoor types (indoor_cycling, indoor_cardio,
+    strength_training, ...) have none, outdoor types recorded with GPS have one.
     """
     summary = detail.get("summaryDTO") or {}
     has_gps = summary.get("startLatitude") is not None and summary.get("startLongitude") is not None
     new_name = name
     if rename and not name.lower().startswith("garmin_"):
-        day = (summary.get("startTimeLocal") or "")[:10]  # 2026-12-02T19:16:45.0
+        day = (summary.get("startTimeLocal") or "")[:10]  # e.g. 2026-01-02T10:00:00.0
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
             raise ValueError(f"no usable start date for {name}")
         new_name = f"garmin_{day[2:4]}{day[5:7]}{day[8:10]}_{name}"
@@ -324,7 +323,7 @@ def run_cycle(cfg, garmin, dreeve):
     garmin_acts = garmin.list_activities(since.isoformat(), (today + dt.timedelta(days=1)).isoformat())
     dreeve_acts = [a for a in dreeve.list_activities(since.isoformat()) if a.get("importSource") in FILE_SOURCES]
 
-    # [261130][cc] Match on local start time to the second: dreeve's startDateLocal comes from
+    # Match on local start time to the second: dreeve's startDateLocal comes from
     # the same FIT file Garmin computed startTimeLocal from. The dreeve API doesn't expose the
     # stored file name (<garminId>.fit), so this is the only link available through the API.
     by_start = {}
@@ -388,7 +387,7 @@ def main():
         f"gate={'on, every %ss, rename=%s' % (cfg.gate_interval, cfg.gate_rename) if cfg.gate else 'off'}")
     if cfg.gate and not cfg.dry_run:
         os.makedirs(cfg.no_gps_dir, exist_ok=True)
-    # [261202][cc] One loop, two cadences: the gate runs every META_GATE_INTERVAL (a new file must
+    # One loop, two cadences: the gate runs every META_GATE_INTERVAL (a new file must
     # reach the watch folder quickly), the metadata sync every META_INTERVAL. A gate failure since
     # the last metadata cycle makes that cycle count as failed for the heartbeat.
     next_sync, gate_ok = 0.0, True

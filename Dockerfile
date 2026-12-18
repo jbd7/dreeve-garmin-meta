@@ -1,4 +1,4 @@
-# [261130][cc] Tiny stdlib-only image: no pip deps, runs as an unprivileged user.
+# Tiny stdlib-only image: no pip deps, runs as an unprivileged user.
 FROM python:3.12-alpine
 WORKDIR /app
 COPY garmin_meta_sync.py /app/

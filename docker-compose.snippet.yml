@@ -1,15 +1,15 @@
-# [261130][cc] Add under `services:` in the docker-compose.yml of your dreeve folder.
+# Add under `services:` in the docker-compose.yml of your dreeve folder.
 # Separate service built from this repo: dreeve/connector image updates never touch it.
     garmin-meta:
       # Path to your clone of this repo.
       build: ../dreeve-garmin-meta
       image: dreeve-garmin-meta:local
-      # [261201][cc] Built locally: without this, `docker compose pull` tries Docker Hub and fails
+      # Built locally: without this, `docker compose pull` tries Docker Hub and fails
       # ("denied"), which aborts a `pull && down && up` upgrade.
       pull_policy: build
       container_name: dreeve-garmin-meta
       restart: unless-stopped
-      # [261202][cc] Every setting of the sidecar. Uncommented = in use; commented = built-in default,
+      # Every setting of the sidecar. Uncommented = in use; commented = built-in default,
       # shown with that default. Change a value, then: docker compose up -d --no-deps garmin-meta
       environment:
         # --- Required: read from dreeve's .env (only these keys, not the whole file) ---
@@ -58,13 +58,13 @@
         # META_DRY_RUN: "false"
       volumes:
         - ./garmin-meta/state:/state
-        # [261202][cc] Host time zone, so the log shows the host's local time.
+        # Host time zone, so the log shows the host's local time.
         - /etc/localtime:/etc/localtime:ro
-        # [261202][cc] Only needed with META_GATE=true: dreeve's watch folder (read-write).
+        # Only needed with META_GATE=true: dreeve's watch folder (read-write).
         # - ./watch:/watch
       networks:
         - dreeve-network
-      # [261130][cc] Hardening: nothing to write except /state, no capabilities needed.
+      # Hardening: nothing to write except /state, no capabilities needed.
       read_only: true
       cap_drop: [ALL]
       security_opt: [no-new-privileges:true]

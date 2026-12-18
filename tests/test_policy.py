@@ -1,4 +1,4 @@
-# [261130][cc] Tests for the "Garmin changes win, dreeve edits are kept" policy.
+# Tests for the "Garmin changes win, dreeve edits are kept" policy.
 import os
 import sys
 import unittest
@@ -43,7 +43,7 @@ class Description(unittest.TestCase):
 
 
 class Heartbeat(unittest.TestCase):
-    # [261202][cc] Success pings the URL as is; failure pings <url>/fail.
+    # Success pings the URL as is; failure pings <url>/fail.
     def test_success_url(self):
         self.assertEqual(heartbeat_target("https://hb.example/api/v1/heartbeat/abc", True),
                          "https://hb.example/api/v1/heartbeat/abc")
@@ -52,7 +52,7 @@ class Heartbeat(unittest.TestCase):
         self.assertEqual(heartbeat_target("https://hb.example/api/v1/heartbeat/abc/", False),
                          "https://hb.example/api/v1/heartbeat/abc/fail")
 
-    # [261216][cc] Pings sent for a series of cycle results (True = success ping, False = /fail).
+    # Pings sent for a series of cycle results (True = success ping, False = /fail).
     def pings(self, results, once=False):
         cfg = types.SimpleNamespace(failures=0, once=once)
         with mock.patch.object(garmin_meta_sync, "ping_heartbeat") as ping:
@@ -74,7 +74,7 @@ class Heartbeat(unittest.TestCase):
 
 
 class TokenError(unittest.TestCase):
-    # [261216][cc] The key hint appears only when Garmin rejects the key.
+    # The key hint appears only when Garmin rejects the key.
     def message(self, status):
         with mock.patch.object(garmin_meta_sync, "http", return_value=(status, "")):
             with self.assertRaises(RuntimeError) as ctx:
@@ -88,23 +88,23 @@ class TokenError(unittest.TestCase):
             self.assertEqual(self.message(status), f"Garmin token request failed (HTTP {status})")
 
 
-def detail(lat, start="2026-12-02T19:16:45.0"):
-    return {"summaryDTO": {"startLatitude": lat, "startLongitude": None if lat is None else 2.0, "startTimeLocal": start}}
+def detail(lat, start="2026-01-02T10:00:00.0"):
+    return {"summaryDTO": {"startLatitude": lat, "startLongitude": None if lat is None else 20.0, "startTimeLocal": start}}
 
 
 class GateDecision(unittest.TestCase):
-    # [261202][cc] GPS = start position present; rename = garmin_YYMMDD_<original>.
+    # GPS = start position present; rename = garmin_YYMMDD_<original>.
     def test_gps_and_rename(self):
-        self.assertEqual(gate_decision("123.fit", detail(48.1), True), (True, "garmin_261202_123.fit"))
+        self.assertEqual(gate_decision("123.fit", detail(10.0), True), (True, "garmin_260102_123.fit"))
 
     def test_no_gps(self):
-        self.assertEqual(gate_decision("123.fit", detail(None), True), (False, "garmin_261202_123.fit"))
+        self.assertEqual(gate_decision("123.fit", detail(None), True), (False, "garmin_260102_123.fit"))
 
     def test_no_rename(self):
-        self.assertEqual(gate_decision("123.fit", detail(48.1), False), (True, "123.fit"))
+        self.assertEqual(gate_decision("123.fit", detail(10.0), False), (True, "123.fit"))
 
     def test_already_prefixed_kept(self):
-        self.assertEqual(gate_decision("garmin_261202_123.fit", detail(1.0), True)[1], "garmin_261202_123.fit")
+        self.assertEqual(gate_decision("garmin_260102_123.fit", detail(1.0), True)[1], "garmin_260102_123.fit")
 
     def test_missing_date_raises(self):
         with self.assertRaises(ValueError):
@@ -144,18 +144,18 @@ class Gate(unittest.TestCase):
 
     def test_routes_and_renames(self):
         self.put("1.fit"); self.put("2_1.fit"); self.put(".3.fit.part"); self.put("notes.txt")
-        ok = run_gate(self.cfg, FakeGarmin({"1": detail(48.0), "2": detail(None)}))
+        ok = run_gate(self.cfg, FakeGarmin({"1": detail(10.0), "2": detail(None)}))
         self.assertTrue(ok)
-        self.assertEqual(self.ls(), ["garmin_261202_1.fit"])
-        self.assertEqual(self.ls("no-gps"), ["garmin_261202_2_1.fit"])
+        self.assertEqual(self.ls(), ["garmin_260102_1.fit"])
+        self.assertEqual(self.ls("no-gps"), ["garmin_260102_2_1.fit"])
         self.assertEqual(self.ls("incoming"), [".3.fit.part", "notes.txt"])
 
     def test_never_overwrites(self):
-        with open(os.path.join(self.tmp.name, "garmin_261202_1.fit"), "wb") as f:
+        with open(os.path.join(self.tmp.name, "garmin_260102_1.fit"), "wb") as f:
             f.write(b"old")
         self.put("1.fit", b"new")
-        self.assertFalse(run_gate(self.cfg, FakeGarmin({"1": detail(48.0)})))
-        with open(os.path.join(self.tmp.name, "garmin_261202_1.fit"), "rb") as f:
+        self.assertFalse(run_gate(self.cfg, FakeGarmin({"1": detail(10.0)})))
+        with open(os.path.join(self.tmp.name, "garmin_260102_1.fit"), "rb") as f:
             self.assertEqual(f.read(), b"old")
         self.assertEqual(self.ls("incoming"), ["1.fit"])
 
@@ -167,7 +167,7 @@ class Gate(unittest.TestCase):
     def test_dry_run_moves_nothing(self):
         self.cfg.dry_run = True
         self.put("1.fit")
-        run_gate(self.cfg, FakeGarmin({"1": detail(48.0)}))
+        run_gate(self.cfg, FakeGarmin({"1": detail(10.0)}))
         self.assertEqual(self.ls("incoming"), ["1.fit"])
 
 
