@@ -19,6 +19,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from http.client import HTTPException
 
 GARMIN_BASE = "https://personal.connectapi.garmin.com"
 GARMIN_TOKEN_PATH = "/personalapitoken-service/personal-api/personal-api-key/token"
@@ -34,17 +35,18 @@ USER_AGENT = "dreeve-garmin-meta/1.0"
 # Failed cycles in a row before /fail is pinged. Garmin's API has short outages
 # (HTTP 504) that clear by themselves, and /fail makes the monitor alert at once.
 HEARTBEAT_FAIL_AFTER = 3
-# Seconds before the extra tries after a Garmin 5xx, counted from the previous try. They fill the
+# Seconds before the extra tries after an outage, counted from the previous try. They fill the
 # gap until the next regular cycle; growing gaps keep the load on a struggling API low.
-GARMIN_RETRY_DELAYS = (300, 600, 1200)
+RETRY_DELAYS = (300, 600, 1200)
 
 
-class GarminUnavailable(RuntimeError):
-    """Garmin answered 5xx: an outage on its side, worth trying again before the next regular cycle."""
+class Unavailable(RuntimeError):
+    """Garmin or dreeve answered 5xx or couldn't be reached, e.g. dreeve still starting after an
+    update. Worth trying again before the next regular cycle."""
 
 
-def garmin_error(message, status):
-    return GarminUnavailable(message) if status >= 500 else RuntimeError(message)
+def api_error(message, status):
+    return Unavailable(message) if status >= 500 else RuntimeError(message)
 
 
 def env_bool(name, default):
@@ -113,6 +115,9 @@ def http(method, url, headers=None, body=None, timeout=30):
             status, raw = r.status, r.read().decode()
     except urllib.error.HTTPError as e:
         status, raw = e.code, e.read().decode(errors="replace")
+    except (OSError, HTTPException) as e:  # refused, timed out, no DNS, connection cut
+        host = urllib.parse.urlsplit(url).netloc
+        raise Unavailable(f"{host} unreachable: {type(e).__name__}: {getattr(e, 'reason', e)}") from e
     try:
         return status, json.loads(raw)
     except ValueError:
@@ -134,7 +139,7 @@ class Garmin:
             # The key itself expires (30/90/180 d or 1 y): this is the error you'll see then.
             # Hint only when Garmin rejects the key; a 5xx is an outage on Garmin's side.
             hint = "; is GARMIN_API_KEY expired or revoked?" if status in (401, 403) else ""
-            raise garmin_error(f"Garmin token request failed (HTTP {status}){hint}", status)
+            raise api_error(f"Garmin token request failed (HTTP {status}){hint}", status)
         self.jwt, self.jwt_at = body.strip().strip('"'), time.time()
         return self.jwt
 
@@ -148,7 +153,7 @@ class Garmin:
                 self.jwt = None
                 status, body = http("GET", url, {"Authorization": f"Bearer {self._token()}"})
             if status != 200 or not isinstance(body, list):
-                raise garmin_error(f"Garmin activity list failed (HTTP {status})", status)
+                raise api_error(f"Garmin activity list failed (HTTP {status})", status)
             out.extend(body)
             if len(body) < limit:
                 return out
@@ -164,7 +169,7 @@ class Garmin:
         if status == 404:
             return None
         if status != 200 or not isinstance(body, dict):
-            raise garmin_error(f"Garmin activity {activity_id} failed (HTTP {status})", status)
+            raise api_error(f"Garmin activity {activity_id} failed (HTTP {status})", status)
         return body
 
 
@@ -179,7 +184,7 @@ class Dreeve:
             q = urllib.parse.urlencode({"filters[from]": from_date, "pagination[page]": page, "pagination[size]": 100})
             status, body = http("GET", f"{self.base}/api/v1/activities?{q}", self.headers)
             if status != 200 or not isinstance(body, dict):
-                raise RuntimeError(f"dreeve activity list failed (HTTP {status})")
+                raise api_error(f"dreeve activity list failed (HTTP {status})", status)
             out.extend(body.get("activities", []))
             if page >= int(body.get("pagination", {}).get("totalPages", 1)):
                 return out
@@ -190,7 +195,7 @@ class Dreeve:
         status, body = http("PATCH", f"{self.base}/api/v1/activities/{safe_id}", self.headers, fields)
         if status != 200:
             msg = body.get("message") if isinstance(body, dict) else str(body)[:200]
-            raise RuntimeError(f"dreeve PATCH {activity_id} failed (HTTP {status}): {msg}")
+            raise api_error(f"dreeve PATCH {activity_id} failed (HTTP {status}): {msg}", status)
 
 
 def wanted_description(garmin_activity, append_link):
@@ -401,7 +406,7 @@ def main():
     # One loop, two cadences: the gate runs every META_GATE_INTERVAL (a new file must
     # reach the watch folder quickly), the metadata sync every META_INTERVAL. A gate failure since
     # the last metadata cycle makes that cycle count as failed for the heartbeat.
-    # After a Garmin 5xx, extra tries run before the next regular cycle. Only regular cycles count as
+    # After an outage, extra tries run before the next regular cycle. Only regular cycles count as
     # failures for the heartbeat, so the monitor still alerts after HEARTBEAT_FAIL_AFTER intervals.
     next_sync, gate_ok = 0.0, True
     next_retry, retries = None, 0
@@ -432,7 +437,7 @@ def main():
                 failed = not gate_ok
             except Exception as e:  # keep the loop alive; errors are visible in `docker logs`
                 log(f"cycle failed: {e}")
-                outage = isinstance(e, GarminUnavailable)
+                outage = isinstance(e, Unavailable)
                 if regular:
                     report_health(cfg, False)
                 failed = True
@@ -441,10 +446,10 @@ def main():
             if regular:
                 gate_ok = True
                 next_sync = time.time() + cfg.interval
-            if outage and retries < len(GARMIN_RETRY_DELAYS):
-                retry_at = time.time() + GARMIN_RETRY_DELAYS[retries]
+            if outage and retries < len(RETRY_DELAYS):
+                retry_at = time.time() + RETRY_DELAYS[retries]
                 if retry_at < next_sync:
-                    log(f"Garmin is unavailable; trying again in {GARMIN_RETRY_DELAYS[retries]}s")
+                    log(f"trying again in {RETRY_DELAYS[retries]}s")
                     next_retry, retries = retry_at, retries + 1
         wake = next_sync if next_retry is None else next_retry
         time.sleep(cfg.gate_interval if cfg.gate else max(1.0, wake - time.time()))
