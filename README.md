@@ -65,7 +65,8 @@ file was imported. A heartbeat tied to those notifications goes quiet on every r
 - after 3 failed cycles in a row it sends `GET <url>/fail`, so the monitor alerts right away; the
   first two send nothing, because short Garmin outages clear by themselves (`--once` reports a
   failure immediately);
-- after a Garmin server error (HTTP 5xx) the sidecar tries again 5, 15 and 35 minutes later (only
+- when Garmin or dreeve answers HTTP 5xx or can't be reached (e.g. dreeve still starting after an
+  update), the sidecar tries again 5, 15 and 35 minutes later (only
   tries that fall before the next regular cycle). A successful retry sends the normal ping; a failed
   one doesn't count towards the 3;
 - set the monitor's period plus grace to more than 3 × `META_INTERVAL` (e.g. 1 h interval → 4 h),

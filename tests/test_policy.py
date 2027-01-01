@@ -126,7 +126,7 @@ class OutageRetry(unittest.TestCase):
         return cycles, pings
 
     def down(self, n):
-        return [garmin_meta_sync.GarminUnavailable("504")] * n
+        return [garmin_meta_sync.Unavailable("504")] * n
 
     def test_recovers_on_first_retry(self):
         cycles, pings = self.simulate(self.down(1), 1.5)
@@ -156,7 +156,15 @@ class OutageRetry(unittest.TestCase):
             with mock.patch.object(garmin_meta_sync, "http", return_value=(status, "")):
                 with self.assertRaises(RuntimeError) as e:
                     garmin_meta_sync.Garmin("k")._token()
-            self.assertEqual(isinstance(e.exception, garmin_meta_sync.GarminUnavailable), outage)
+            self.assertEqual(isinstance(e.exception, garmin_meta_sync.Unavailable), outage)
+
+    def test_dreeve_still_starting_counts_as_an_outage(self):
+        dreeve = garmin_meta_sync.Dreeve("http://127.0.0.1:1", "k")  # nothing listens: refused
+        with self.assertRaises(garmin_meta_sync.Unavailable):
+            dreeve.list_activities("2026-01-01")
+        with mock.patch.object(garmin_meta_sync, "http", return_value=(503, "")):
+            with self.assertRaises(garmin_meta_sync.Unavailable):
+                dreeve.list_activities("2026-01-01")
 
 
 class GateDecision(unittest.TestCase):
