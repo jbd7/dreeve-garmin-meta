@@ -92,6 +92,73 @@ def detail(lat, start="2026-01-02T10:00:00.0"):
     return {"summaryDTO": {"startLatitude": lat, "startLongitude": None if lat is None else 20.0, "startTimeLocal": start}}
 
 
+class OutageRetry(unittest.TestCase):
+    """main() on a fake clock: when cycles run, and what reaches the heartbeat monitor."""
+
+    def simulate(self, outcomes, hours, gate=None):
+        """outcomes: one exception or None per cycle, then None. Returns (cycle times, pings)."""
+        clock, cycles, pings, outcomes = [0.0], [], [], list(outcomes)
+
+        class Stop(Exception):
+            pass
+
+        def sleep(seconds):
+            clock[0] += seconds
+            if clock[0] >= hours * 3600:
+                raise Stop
+
+        def cycle(*_):
+            cycles.append(clock[0])
+            error = outcomes.pop(0) if outcomes else None
+            if error:
+                raise error
+
+        env = {"GARMIN_API_KEY": "k", "DREEVE_API_KEY": "k", "META_GATE": "true" if gate else "false"}
+        m = garmin_meta_sync
+        fake_time = types.SimpleNamespace(time=lambda: clock[0], sleep=sleep)
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "argv", ["x"]), \
+                mock.patch.object(m, "time", fake_time), mock.patch.object(m, "run_cycle", cycle), \
+                mock.patch.object(m, "run_gate", lambda *_: gate(clock[0])), \
+                mock.patch.object(m.os, "makedirs"), mock.patch.object(m, "log"), \
+                mock.patch.object(m, "ping_heartbeat", lambda cfg, ok: pings.append((clock[0], ok))):
+            with self.assertRaises(Stop):
+                m.main()
+        return cycles, pings
+
+    def down(self, n):
+        return [garmin_meta_sync.GarminUnavailable("504")] * n
+
+    def test_recovers_on_first_retry(self):
+        cycles, pings = self.simulate(self.down(1), 1.5)
+        self.assertEqual(cycles, [0, 300, 3600])
+        self.assertEqual(pings, [(300, True), (3600, True)])
+
+    def test_long_outage_backs_off_and_alerts_on_third_regular_cycle(self):
+        cycles, pings = self.simulate(self.down(99), 2.5)
+        self.assertEqual(cycles[:5], [0, 300, 900, 2100, 3600])
+        self.assertEqual(pings, [(7200, False)])
+
+    def test_other_errors_wait_for_the_next_cycle(self):
+        cycles, pings = self.simulate([RuntimeError("401")], 1.5)
+        self.assertEqual(cycles, [0, 3600])
+
+    def test_gate_error_from_the_outage_clears_on_retry(self):
+        cycles, pings = self.simulate(self.down(1), 0.5, gate=lambda now: now >= 300)
+        self.assertEqual(cycles, [0, 300])
+        self.assertEqual(pings, [(300, True)])
+
+    def test_persistent_gate_error_still_alerts(self):
+        _, pings = self.simulate(self.down(1), 2.5, gate=lambda now: False)
+        self.assertEqual(pings, [(7200, False)])
+
+    def test_only_5xx_counts_as_an_outage(self):
+        for status, outage in ((504, True), (429, False), (401, False)):
+            with mock.patch.object(garmin_meta_sync, "http", return_value=(status, "")):
+                with self.assertRaises(RuntimeError) as e:
+                    garmin_meta_sync.Garmin("k")._token()
+            self.assertEqual(isinstance(e.exception, garmin_meta_sync.GarminUnavailable), outage)
+
+
 class GateDecision(unittest.TestCase):
     # GPS = start position present; rename = garmin_YYMMDD_<original>.
     def test_gps_and_rename(self):

@@ -34,6 +34,17 @@ USER_AGENT = "dreeve-garmin-meta/1.0"
 # Failed cycles in a row before /fail is pinged. Garmin's API has short outages
 # (HTTP 504) that clear by themselves, and /fail makes the monitor alert at once.
 HEARTBEAT_FAIL_AFTER = 3
+# Seconds before the extra tries after a Garmin 5xx, counted from the previous try. They fill the
+# gap until the next regular cycle; growing gaps keep the load on a struggling API low.
+GARMIN_RETRY_DELAYS = (300, 600, 1200)
+
+
+class GarminUnavailable(RuntimeError):
+    """Garmin answered 5xx: an outage on its side, worth trying again before the next regular cycle."""
+
+
+def garmin_error(message, status):
+    return GarminUnavailable(message) if status >= 500 else RuntimeError(message)
 
 
 def env_bool(name, default):
@@ -123,7 +134,7 @@ class Garmin:
             # The key itself expires (30/90/180 d or 1 y): this is the error you'll see then.
             # Hint only when Garmin rejects the key; a 5xx is an outage on Garmin's side.
             hint = "; is GARMIN_API_KEY expired or revoked?" if status in (401, 403) else ""
-            raise RuntimeError(f"Garmin token request failed (HTTP {status}){hint}")
+            raise garmin_error(f"Garmin token request failed (HTTP {status}){hint}", status)
         self.jwt, self.jwt_at = body.strip().strip('"'), time.time()
         return self.jwt
 
@@ -137,7 +148,7 @@ class Garmin:
                 self.jwt = None
                 status, body = http("GET", url, {"Authorization": f"Bearer {self._token()}"})
             if status != 200 or not isinstance(body, list):
-                raise RuntimeError(f"Garmin activity list failed (HTTP {status})")
+                raise garmin_error(f"Garmin activity list failed (HTTP {status})", status)
             out.extend(body)
             if len(body) < limit:
                 return out
@@ -153,7 +164,7 @@ class Garmin:
         if status == 404:
             return None
         if status != 200 or not isinstance(body, dict):
-            raise RuntimeError(f"Garmin activity {activity_id} failed (HTTP {status})")
+            raise garmin_error(f"Garmin activity {activity_id} failed (HTTP {status})", status)
         return body
 
 
@@ -390,28 +401,53 @@ def main():
     # One loop, two cadences: the gate runs every META_GATE_INTERVAL (a new file must
     # reach the watch folder quickly), the metadata sync every META_INTERVAL. A gate failure since
     # the last metadata cycle makes that cycle count as failed for the heartbeat.
+    # After a Garmin 5xx, extra tries run before the next regular cycle. Only regular cycles count as
+    # failures for the heartbeat, so the monitor still alerts after HEARTBEAT_FAIL_AFTER intervals.
     next_sync, gate_ok = 0.0, True
+    next_retry, retries = None, 0
     while True:
+        gate_now = True
         if cfg.gate:
             try:
-                gate_ok = run_gate(cfg, garmin) and gate_ok
+                gate_now = run_gate(cfg, garmin)
             except Exception as e:
                 log(f"gate failed: {e}")
-                gate_ok = False
-        if time.time() >= next_sync or cfg.once:
+                gate_now = False
+            gate_ok = gate_now and gate_ok
+        now = time.time()
+        regular = cfg.once or now >= next_sync
+        if regular or (next_retry is not None and now >= next_retry):
+            if regular:
+                retries = 0
+            next_retry = None
+            outage = False
             try:
                 run_cycle(cfg, garmin, dreeve)
-                report_health(cfg, gate_ok)
+                if regular:
+                    report_health(cfg, gate_ok)
+                elif gate_now:
+                    # The outage is over, and a gate error it caused is too: the gate just passed.
+                    gate_ok = True
+                    report_health(cfg, True)
                 failed = not gate_ok
             except Exception as e:  # keep the loop alive; errors are visible in `docker logs`
                 log(f"cycle failed: {e}")
-                report_health(cfg, False)
+                outage = isinstance(e, GarminUnavailable)
+                if regular:
+                    report_health(cfg, False)
                 failed = True
-            gate_ok = True
-            next_sync = time.time() + cfg.interval
             if cfg.once:
                 sys.exit(1 if failed else 0)
-        time.sleep(cfg.gate_interval if cfg.gate else max(1.0, next_sync - time.time()))
+            if regular:
+                gate_ok = True
+                next_sync = time.time() + cfg.interval
+            if outage and retries < len(GARMIN_RETRY_DELAYS):
+                retry_at = time.time() + GARMIN_RETRY_DELAYS[retries]
+                if retry_at < next_sync:
+                    log(f"Garmin is unavailable; trying again in {GARMIN_RETRY_DELAYS[retries]}s")
+                    next_retry, retries = retry_at, retries + 1
+        wake = next_sync if next_retry is None else next_retry
+        time.sleep(cfg.gate_interval if cfg.gate else max(1.0, wake - time.time()))
 
 
 if __name__ == "__main__":
